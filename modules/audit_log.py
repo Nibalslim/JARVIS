@@ -34,6 +34,27 @@ class NullAuditLog:
         return None
 
 
+def _replace_with_retry(src: str, dst: Optional[str]) -> None:
+    """Rename/remove, tolerating transient Windows sharing violations.
+
+    Antivirus and search indexers briefly lock files on Windows; a single
+    PermissionError must not lose the rotation (and with it, records).
+    ``dst=None`` removes ``src``.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if dst is None:
+                os.remove(src)
+            else:
+                os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 # ---- File-backed audit log ------------------------------------------------
 
 _DEFAULT_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -74,8 +95,19 @@ class FileAuditLog:
         with self._lock, open(self._path + ".lock", "a+b") as lock:
             if os.name == "nt":
                 import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                # LK_LOCK gives up after ~10s and raises, which would drop
+                # audit records under cross-process contention or slow
+                # antivirus scanning. Poll with LK_NBLCK for up to a minute.
+                deadline = time.monotonic() + 60
+                while True:
+                    lock.seek(0)
+                    try:
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)
                 try:
                     yield
                 finally:
@@ -96,7 +128,7 @@ class FileAuditLog:
         with open(self._path, "r+b") as stream:
             stream.seek(size - 1)
             if stream.read(1) == b"\n":
-                return size
+                return size  # intact; no fsync needed on the hot path
             start = size
             while start:
                 length = min(8192, start)
@@ -140,21 +172,23 @@ class FileAuditLog:
         if self._finish_interrupted_line(current.st_size) < self._max_bytes:
             return
         if not self._backups:
-            os.remove(self._path)
+            _replace_with_retry(self._path, None)
             return
         for index in range(self._backups - 1, 0, -1):
             src = f"{self._path}.{index}"
             if os.path.exists(src):
-                os.replace(src, f"{self._path}.{index + 1}")
-        os.replace(self._path, f"{self._path}.1")
+                _replace_with_retry(src, f"{self._path}.{index + 1}")
+        _replace_with_retry(self._path, f"{self._path}.1")
 
     def _write_line(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         try:
             line = json.dumps(payload, ensure_ascii=False, default=str)
             with self._writer():
                 self._maybe_rotate()
-                with open(self._path, "a", encoding="utf-8", errors="replace") as out:
-                    out.write(line + "\n")
+                # Binary append: text mode would translate \n to \r\n on
+                # Windows, inflating sizes and confusing torn-line recovery.
+                with open(self._path, "ab") as out:
+                    out.write(line.encode("utf-8", errors="replace") + b"\n")
                     out.flush()
                     os.fsync(out.fileno())
         except Exception:
