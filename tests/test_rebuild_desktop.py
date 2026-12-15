@@ -8,8 +8,8 @@ class Desktop(unittest.TestCase):
         try:
             import tkinter as tk
             window = tk.Tcl()
-        except ImportError:
-            self.skipTest("Tkinter unavailable")
+        except (ImportError, tk.TclError):
+            self.skipTest("Tkinter/display unavailable")
         calls = []
         window.after(0, calls.append, "queue")
         window.after_idle(calls.append, "overlay")
