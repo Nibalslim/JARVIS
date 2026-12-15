@@ -721,30 +721,50 @@ class MemorySynchronizer:
         return episodes, patterns
 
     def _exchange(self, peer_id, message, response_type, timeout):
-        """Register once and retire the request on every exit path."""
+        """Register once and retire the request on every exit path.
+
+        The wait is split into two attempts with fresh request IDs. Both
+        sync and query requests are idempotent on the peer, so retrying
+        is safe, and it recovers from a single lost/locked message file
+        (routine on Windows with antivirus or a cloud-synced folder)
+        instead of failing the whole exchange.
+        """
         if not _valid_timeout(timeout):
             raise ValueError("Invalid response timeout")
-        key = (peer_id, response_type, message["request_id"])
-        replies = queue.Queue(maxsize=1)
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("Synchronizer closed")
-            self._pending_requests[key] = replies
-        try:
-            if not self.mesh_node.send(peer_id, message):
-                raise ConnectionError("Could not send request to paired device")
-            try:
-                response = replies.get(timeout=timeout)
-            except queue.Empty as exc:
-                raise TimeoutError("Timeout waiting for peer response") from exc
-            if response.get("type") == "SHUTDOWN":
-                raise RuntimeError("Synchronizer closed")
-            if response.get("error"):
-                raise ValueError(str(response["error"]))
-            return response
-        finally:
+        deadline = time.monotonic() + timeout
+        attempt = 0
+        while True:
+            attempt += 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timeout waiting for peer response")
+            wait = remaining if attempt >= 2 else remaining / 2
+            outgoing = dict(message)
+            if attempt > 1:
+                outgoing["request_id"] = f"{message['request_id']}-retry{attempt}"
+            key = (peer_id, response_type, outgoing["request_id"])
+            replies = queue.Queue(maxsize=1)
             with self._lock:
-                self._pending_requests.pop(key, None)
+                if self._closed:
+                    raise RuntimeError("Synchronizer closed")
+                self._pending_requests[key] = replies
+            try:
+                if not self.mesh_node.send(peer_id, outgoing):
+                    raise ConnectionError("Could not send request to paired device")
+                try:
+                    response = replies.get(timeout=wait)
+                except queue.Empty:
+                    if attempt >= 2:
+                        raise TimeoutError("Timeout waiting for peer response")
+                    continue
+                if response.get("type") == "SHUTDOWN":
+                    raise RuntimeError("Synchronizer closed")
+                if response.get("error"):
+                    raise ValueError(str(response["error"]))
+                return response
+            finally:
+                with self._lock:
+                    self._pending_requests.pop(key, None)
 
     def sync_with_peer(
         self,
@@ -831,7 +851,7 @@ class MemorySynchronizer:
         top_k: int = 5,
         min_similarity: float = 0.1,
         include_peers: bool = True,
-        peer_timeout: float = 2.0,
+        peer_timeout: float = 5.0,
     ) -> List[ScoredEpisode]:
         """Federated memory retrieval merging local and connected peer search results."""
         if type(top_k) is not int or top_k <= 0:
@@ -902,13 +922,17 @@ class MemorySynchronizer:
             episodes, patterns = self._outgoing(since_ts, supplied)
             response.update(episodes=episodes, patterns=patterns, ack=vars(ack))
             self.mesh_node.send(sender_id, response)
-        except (ValueError, TypeError, OverflowError) as exc:
+        except Exception as exc:
             # Tell the requester that a batch failed instead of leaving it
-            # waiting for a timeout. Keep error packets small.
-            self.mesh_node.send(sender_id, {
-                "type": response["type"], "request_id": response["request_id"],
-                "error": str(exc)[:180],
-            })
+            # waiting for a timeout. Keep error packets small. This covers
+            # sqlite/OS errors too, not just validation failures.
+            try:
+                self.mesh_node.send(sender_id, {
+                    "type": response["type"], "request_id": response["request_id"],
+                    "error": str(exc)[:180],
+                })
+            except Exception:
+                logger.warning("Could not send sync error response to %s", sender_id)
 
     def _deliver_response(self, sender_id, msg):
         key = (sender_id, msg.get("type"), msg.get("request_id"))
@@ -927,21 +951,30 @@ class MemorySynchronizer:
             top_k = 5
         top_k = max(1, min(top_k, 100))
 
-        hits = _search_consolidator(self.consolidator, query_str, top_k=top_k)
-        results = [
-            {
-                "episode": episode_to_dict(h.episode, origin_node_id=self.node_id),
-                "score": h.score,
+        try:
+            hits = _search_consolidator(self.consolidator, query_str, top_k=top_k)
+            results = [
+                {
+                    "episode": episode_to_dict(h.episode, origin_node_id=self.node_id),
+                    "score": h.score,
+                }
+                for h in hits
+            ]
+            resp_msg = {
+                "type": "MEMORY_QUERY_RESP",
+                "request_id": req_id,
+                "origin_node_id": self.node_id,
+                "results": results,
             }
-            for h in hits
-        ]
-
-        resp_msg = {
-            "type": "MEMORY_QUERY_RESP",
-            "request_id": req_id,
-            "origin_node_id": self.node_id,
-            "results": results,
-        }
+        except Exception as exc:
+            # Always answer: a silent handler failure otherwise looks like
+            # an empty result after the requester's full timeout.
+            resp_msg = {
+                "type": "MEMORY_QUERY_RESP",
+                "request_id": req_id,
+                "origin_node_id": self.node_id,
+                "error": str(exc)[:180],
+            }
         self.mesh_node.send(sender_id, resp_msg)
 
     def close(self) -> None:
