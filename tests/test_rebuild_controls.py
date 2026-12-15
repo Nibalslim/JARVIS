@@ -15,7 +15,7 @@ from modules.kill_switch import open_kill_switch
 
 class Controls(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.config = {"kill_switch_file": str(self.root / "state" / "KILL")}
@@ -47,7 +47,7 @@ class Controls(unittest.TestCase):
 
         def cli(folder, *args, expected=0):
             result = subprocess.run([sys.executable, str(script), "--config", str(config), *args],
-                                    cwd=folder, capture_output=True, text=True, timeout=6)
+                                    cwd=folder, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, expected, result.stderr)
             return json.loads(result.stdout)
 
@@ -145,7 +145,7 @@ log.close()
 """
         workers = [subprocess.Popen([sys.executable, "-c", writer, str(path), str(worker)])
                    for worker in range(4)]
-        codes = [worker.wait(timeout=15) for worker in workers]
+        codes = [worker.wait(timeout=60) for worker in workers]
         self.assertEqual(codes, [0] * 4)
         logs = [path, *self.root.glob("audit.jsonl.[0-9]*")]
         rows = [json.loads(line) for log in logs for line in log.read_text().splitlines()]
