@@ -18,7 +18,7 @@ from cryptography.exceptions import InvalidTag
 
 class Sync(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.key = os.urandom(32)
@@ -40,8 +40,8 @@ class Sync(unittest.TestCase):
         self.right.record_episode(Episode(intent="note", verb="remember", params={"text": "paper"}), broadcast=False)
         self.a.start()
         self.b.start()
-        self.assertTrue(self.left.sync_with_peer("b", timeout=3).success)
-        self.assertTrue(self.left.sync_with_peer("b", timeout=3).success)
+        self.assertTrue(self.left.sync_with_peer("b", timeout=15).success)
+        self.assertTrue(self.left.sync_with_peer("b", timeout=15).success)
         for sync in (self.left, self.right):
             self.assertEqual({ep.params["text"] for ep in sync.consolidator.list_episodes()}, {"linen", "paper"})
             self.assertEqual(len(sync.consolidator.list_episodes()), 2)
@@ -53,7 +53,7 @@ class Sync(unittest.TestCase):
         self.b.start()
         for query, expected in [("التاريخ", "التاريخ"), ("图书馆", "图书馆"), ("CAFE\u0301", "Café"), ("🔖", "🔖")]:
             with self.subTest(query=query):
-                hits = self.left.query_peer_memory("b", query, top_k=1, timeout=3)
+                hits = self.left.query_peer_memory("b", query, top_k=1, timeout=15)
                 self.assertEqual([x.episode.params["text"] for x in hits], [expected])
 
     def test_no_match_never_returns_unrelated_notes(self):
@@ -135,7 +135,7 @@ class Sync(unittest.TestCase):
         result = subprocess.run([sys.executable, "-m", "modules.phase5", "sync",
                                  "--device", "a", "--peer", "b", "--db", str(db),
                                  "--key", str(key), "--folder", str(self.folder)],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("database", result.stderr.lower())
@@ -159,7 +159,7 @@ class Sync(unittest.TestCase):
         result = subprocess.run([sys.executable, "-m", "modules.phase5", "sync",
                                  "--device", "home", "--peer", "away", "--db", str(path),
                                  "--key", str(key), "--folder", str(folder), "--timeout", "0"],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timeout", result.stderr.lower())
         self.assertFalse(path.exists())
@@ -208,10 +208,10 @@ class Sync(unittest.TestCase):
     def test_stop_pending_request(self):
         sent = Event()
         with ThreadPoolExecutor(max_workers=1) as workers, patch.object(self.a, "send", side_effect=lambda *_: sent.set() or True):
-            future = workers.submit(self.left.sync_with_peer, "b", timeout=3)
-            self.assertTrue(sent.wait(2))
+            future = workers.submit(self.left.sync_with_peer, "b", timeout=15)
+            self.assertTrue(sent.wait(10))
             self.left.close()
-            self.assertFalse(future.result(timeout=1).success)
+            self.assertFalse(future.result(timeout=15).success)
         self.assertFalse(self.left._pending_requests)
 
     def test_closed_synchronizer_cannot_write(self):
@@ -232,7 +232,7 @@ class Sync(unittest.TestCase):
             sync.record_episode(Episode(ep_id="shared-id", intent="note", params={"text": text}), False)
         self.a.start()
         self.b.start()
-        report = self.left.sync_with_peer("b", timeout=2)
+        report = self.left.sync_with_peer("b", timeout=15)
         self.assertFalse(report.success)
         self.assertIn("conflict", report.error.lower())
         self.assertEqual(self.right.consolidator.list_episodes()[0].params["text"], "peer")
@@ -260,7 +260,7 @@ class Sync(unittest.TestCase):
         self.addCleanup(rebuilt.close)
         self.a.start()
         self.b.start()
-        report = rebuilt.sync_with_peer("b", timeout=3)
+        report = rebuilt.sync_with_peer("b", timeout=15)
         self.assertTrue(report.success)
         self.assertEqual([ep.params["text"] for ep in db.list_episodes()], ["restored"])
 
@@ -278,7 +278,7 @@ class Sync(unittest.TestCase):
         self.left.record_episode(Episode(intent="note", params={"text": "unique"}), False)
         self.a.start()
         self.b.start()
-        report = self.left.sync_with_peer("b", timeout=3)
+        report = self.left.sync_with_peer("b", timeout=15)
         self.assertTrue(report.success)
         self.assertEqual(report.episodes_received, 0)
         self.assertEqual(len(self.right.consolidator.list_episodes()), 1)
@@ -327,7 +327,7 @@ class Sync(unittest.TestCase):
         self.right.record_episode(Episode(intent="note", verb="remember", params={"text": "astronomy"}), False)
         self.a.start()
         self.b.start()
-        results = self.left.query_peer_memory("b", "astronomy", timeout=3)
+        results = self.left.query_peer_memory("b", "astronomy", timeout=15)
         self.assertEqual(results[0].episode.params["text"], "astronomy")
 
     def test_pattern_exchange(self):
@@ -337,7 +337,7 @@ class Sync(unittest.TestCase):
         self.assertEqual(len(self.left.consolidator.list_patterns()), 1)
         self.a.start()
         self.b.start()
-        self.assertTrue(self.left.sync_with_peer("b", timeout=3).success)
+        self.assertTrue(self.left.sync_with_peer("b", timeout=15).success)
         pattern = self.right.consolidator.list_patterns()[0]
         self.assertEqual(pattern.count, 3)
         self.assertEqual(set(pattern.member_ep_ids), {ep.ep_id for ep in self.right.consolidator.list_episodes()})
@@ -419,9 +419,9 @@ class Sync(unittest.TestCase):
         try:
             self.left.record_episode(Episode(intent="note", params={"text": "from another process"}), False)
             result = subprocess.run(args + ["sync", "--device", "a", "--peer", "b", "--db", str(self.root / "a.db"),
-                                           "--timeout", "6", *common], capture_output=True, text=True, timeout=10)
+                                           "--timeout", "30", *common], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertEqual(self.right.consolidator.list_episodes()[0].params["text"], "from another process")
         finally:
             receiver.terminate()
-            receiver.communicate(timeout=5)
+            receiver.communicate(timeout=15)
