@@ -18,6 +18,31 @@ LOG = logging.getLogger(__name__)
 _COPY_GRACE = 5.0
 
 
+def _replace_with_retry(src, dst):
+    """Rename, tolerating transient Windows sharing violations (antivirus)."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _unlink_with_retry(path):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def _revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -46,6 +71,7 @@ class MeshNode:
         self._lock = threading.Lock()
         self._inbox_lock = threading.Lock()
         self._incomplete = {}
+        self._delivered = {}  # path -> revision handled but not yet unlinked
         self._stop = threading.Event()
         self._worker = None
 
@@ -79,7 +105,7 @@ class MeshNode:
                 temp.unlink(missing_ok=True)
                 raise
         try:
-            temp.replace(self.directory / route)
+            _replace_with_retry(temp, self.directory / route)
         finally:
             temp.unlink(missing_ok=True)
         return True
@@ -99,6 +125,8 @@ class MeshNode:
         paths = list(self.directory.glob(f"{self.node_id}.*.jmsg"))
         for missing in self._incomplete.keys() - set(paths):
             del self._incomplete[missing]
+        for missing in self._delivered.keys() - set(paths):
+            del self._delivered[missing]
         for path in paths:
             parts = path.name.split(".")
             if len(parts) != 4 or parts[1] not in self._keys or not re.fullmatch("[a-f0-9]{32}", parts[2]):
@@ -132,15 +160,25 @@ class MeshNode:
                     handler = self._handlers.get(message["type"])
                 if handler is None:
                     continue
+                if self._delivered.get(path) == revision:
+                    # Already handled; only the unlink is outstanding (a
+                    # transient Windows lock). Do not deliver twice.
+                    _unlink_with_retry(path)
+                    self._delivered.pop(path, None)
+                    continue
                 handler(sender, message)
                 if _revision(path.stat()) == revision:
-                    path.unlink(missing_ok=True)
+                    try:
+                        _unlink_with_retry(path)
+                    except OSError:
+                        self._delivered[path] = revision
+                        raise
             except FileNotFoundError:
                 continue
             except (InvalidTag, ValueError, TypeError, KeyError, RecursionError):
                 try:
                     if _revision(path.stat()) == revision:
-                        path.replace(path.with_suffix(".rejected"))
+                        _replace_with_retry(path, path.with_suffix(".rejected"))
                         self._incomplete.pop(path, None)
                         LOG.warning("Rejected invalid memory envelope from %s", sender)
                 except FileNotFoundError:
