@@ -243,6 +243,11 @@ class MemoryConsolidator:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         try:
+            # NORMAL still syncs at critical moments but avoids an fsync
+            # storm on every commit; with FULL, Windows antivirus scanning
+            # the db/journal made sync commits slow enough to blow peer
+            # timeouts. This is a notes store, not a ledger.
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA_SQL)
         except sqlite3.Error:
             self._conn.close()
