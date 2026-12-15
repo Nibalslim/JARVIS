@@ -1,0 +1,67 @@
+name: Windows build
+"on":
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
+      - name: Check dependencies
+        run: python -m pip check
+      - name: Run tests
+        run: python tests/run_all_tests.py
+      - name: Build executable
+        run: python -m PyInstaller --clean --noconfirm jarvis.spec
+      - name: Package and check two clean-directory launches
+        run: python windows_release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Windows
+          path: dist/JARVIS-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: JARVIS-Windows
+          path: downloaded
+      - name: Verify downloaded archive
+        run: python windows_release.py --smoke-only downloaded/JARVIS-Windows.zip
+
+  draft:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: JARVIS-Windows
+      - name: Create a draft for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" JARVIS-Windows.zip --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+        
