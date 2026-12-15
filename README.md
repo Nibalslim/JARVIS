@@ -49,4 +49,4 @@ Keep `.github/workflows/build-exe.yml`, `.gitignore` and `.env.example` at the r
 
 ## Credits and license
 
-The author reserves all rights. No open-source license has been selected.
+MIT License. See [LICENSE](LICENSE).
