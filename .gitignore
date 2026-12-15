@@ -1,0 +1,92 @@
+# ===========================================================================
+# Secrets -- never commit real keys or personal config.
+# Commit config.example.json / .env.example instead.
+# ===========================================================================
+.env
+.env.*
+!.env.example
+config.json
+config (*).json
+*.key
+*.pem
+*secret*
+credentials*.json
+
+# ===========================================================================
+# JARVIS runtime data / memory (personal, machine-specific)
+# ===========================================================================
+jarvis_memory.json
+jarvis_memory.db
+jarvis_phase4.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+audit.jsonl
+audit.jsonl.*
+*.jsonl
+*.log
+logs/
+browser-profile/
+.jarvis/
+KILL
+PAUSE
+
+# Duplicate / backup copies that accumulate in the working folder
+* (1).py
+* (1).json
+*.bak
+*.orig
+
+# ===========================================================================
+# Python
+# ===========================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ===========================================================================
+# PyInstaller build output
+# ===========================================================================
+build/
+dist/
+*.spec.bak
+# NOTE: jarvis.spec itself IS committed -- it is the build recipe.
+
+# ===========================================================================
+# OS / editor noise
+# ===========================================================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Private settings, recovered fragments, sync payloads and local packages
+repeater_config.json
+config.json.*
+.env-*
+*.jsonl.*
+*.jmsg
+*.rejected
+*.part
+*.sqlite*
+*.db.*
+*.zip
+*.exe
+*.7z
+*.tar.gz
+*.old
+.venv-build/
