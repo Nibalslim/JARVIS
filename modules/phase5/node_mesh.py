@@ -1,4 +1,5 @@
 """Paired memory peers using an encrypted outbox on a shared directory."""
+import hashlib
 import logging
 import os
 import re
@@ -18,33 +19,65 @@ LOG = logging.getLogger(__name__)
 _COPY_GRACE = 5.0
 
 
-def _replace_with_retry(src, dst):
-    """Rename, tolerating transient Windows sharing violations (antivirus)."""
-    deadline = time.monotonic() + 10
-    while True:
+def _replace_with_retry(src, dst, attempts=100):
+    """Rename, tolerating transient Windows sharing violations (antivirus).
+
+    Bounded by attempt count, not a monotonic deadline, so a stalled or
+    mocked clock can never spin forever, and the inbox poll thread is not
+    blocked for tens of seconds behind one locked file.
+    """
+    for attempt in range(attempts):
         try:
             os.replace(src, dst)
             return
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if attempt == attempts - 1:
                 raise
             time.sleep(0.05)
 
 
-def _unlink_with_retry(path):
-    deadline = time.monotonic() + 10
-    while True:
+def _unlink_with_retry(path, attempts=20):
+    for attempt in range(attempts):
         try:
             path.unlink(missing_ok=True)
             return
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if attempt == attempts - 1:
                 raise
             time.sleep(0.05)
 
 
 def _revision(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    # st_ino/st_dev/st_ctime are unreliable on Windows (zero or differing
+    # between stat and fstat), which made unchanged files look changed
+    # and vice versa. Size + mtime is the portable change signal; the
+    # delivered-check additionally compares a content digest.
+    return info.st_size, info.st_mtime_ns
+
+
+def _read_envelope(path):
+    """Read a message file, tolerating transient Windows sharing locks.
+
+    A newly appeared .jmsg is routinely locked briefly by antivirus or
+    the sync provider. Retry the open for ~2s instead of giving up until
+    the next poll; re-read if the file changed while reading.
+    Returns (data, revision) or (None, revision) if still changing.
+    """
+    revision = None
+    for attempt in range(40):
+        try:
+            with path.open("rb") as f:
+                revision = _revision(os.fstat(f.fileno()))
+                data = f.read(LIMIT + 29)
+            if _revision(path.stat()) == revision:
+                return data, revision
+            # Changed under us (copy still arriving); read the new bytes.
+            revision = _revision(path.stat())
+        except PermissionError:
+            if attempt == 39:
+                raise
+        time.sleep(0.05)
+    return None, revision
 
 
 @dataclass(frozen=True)
@@ -136,23 +169,29 @@ class MeshNode:
             try:
                 if path.is_symlink() or not path.is_file():
                     continue
-                pending = self._incomplete.get(path)
-                if pending and pending[0] == _revision(path.stat()) and time.monotonic() < pending[1]:
+                data, revision = _read_envelope(path)
+                if data is None:
                     continue
-                with path.open("rb") as f:
-                    revision = _revision(os.fstat(f.fileno()))
-                    data = f.read(LIMIT + 29)
-                if _revision(path.stat()) != revision:
-                    continue
+                digest = hashlib.sha256(data).digest()
                 try:
                     message = unseal(self._keys[sender], data, path.name)
                 except (InvalidTag, ValueError):
                     # A provider may expose the destination name before the
-                    # copy finishes. Never deliver unfinished or invalid data.
-                    if not pending or pending[0] != revision:
-                        self._incomplete[path] = (revision, time.monotonic() + _COPY_GRACE)
-                        continue
-                    raise
+                    # copy finishes, and a first read on Windows can return
+                    # truncated bytes for a file that is already complete
+                    # on disk. Never deliver unfinished data, but re-read
+                    # on every poll: skipping reads during the grace period
+                    # left complete messages stuck for the full grace (and
+                    # past short peer timeouts). Only reject once the same
+                    # bytes have stayed invalid for the whole grace period.
+                    pending = self._incomplete.get(path)
+                    if pending and pending[0] == (revision, digest):
+                        if time.monotonic() < pending[1]:
+                            continue
+                        raise
+                    self._incomplete[path] = ((revision, digest),
+                                              time.monotonic() + _COPY_GRACE)
+                    continue
                 self._incomplete.pop(path, None)
                 if not isinstance(message, dict) or message.get("type") not in TYPES:
                     raise ValueError("unexpected memory message")
@@ -160,7 +199,7 @@ class MeshNode:
                     handler = self._handlers.get(message["type"])
                 if handler is None:
                     continue
-                if self._delivered.get(path) == revision:
+                if self._delivered.get(path) == (revision, digest):
                     # Already handled; only the unlink is outstanding (a
                     # transient Windows lock). Do not deliver twice.
                     _unlink_with_retry(path)
@@ -171,14 +210,14 @@ class MeshNode:
                     try:
                         _unlink_with_retry(path)
                     except OSError:
-                        self._delivered[path] = revision
+                        self._delivered[path] = (revision, digest)
                         raise
             except FileNotFoundError:
                 continue
             except (InvalidTag, ValueError, TypeError, KeyError, RecursionError):
                 try:
                     if _revision(path.stat()) == revision:
-                        _replace_with_retry(path, path.with_suffix(".rejected"))
+                        _replace_with_retry(path, path.with_suffix(".rejected"), attempts=20)
                         self._incomplete.pop(path, None)
                         LOG.warning("Rejected invalid memory envelope from %s", sender)
                 except FileNotFoundError:
