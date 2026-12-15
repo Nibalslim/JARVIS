@@ -1,0 +1,95 @@
+{
+  "_comment": "Copy this file to config.json (next to JARVIS.exe, or the repo root when running from source) and fill in your own values. Prefer putting API keys in .env (see .env.example) and leaving the *_key fields here empty. Never commit your real config.json.",
+  "ai_engine": {
+    "api_key": "",
+    "api_key_env": "MISTRAL_API_KEY",
+    "app_name": "JARVIS",
+    "base_url": "https://api.mistral.ai/v1",
+    "fallback_models": [],
+    "fast_model": "mistral-small-latest",
+    "json_model": "mistral-small-latest",
+    "model": "mistral-small-latest",
+    "provider": "mistral",
+    "site_url": "http://localhost",
+    "vision_model": "pixtral-large-latest"
+  },
+  "app_prefs": {
+    "whatsapp": "web"
+  },
+  "autonomy": {
+    "audit_log_backups": 5,
+    "audit_log_enabled": true,
+    "audit_log_max_bytes": 52428800,
+    "audit_log_path": "~/.jarvis/audit.jsonl",
+    "kill_switch_enabled": true,
+    "kill_switch_file": "~/.jarvis/KILL",
+    "kill_switch_hotkey": "ctrl+alt+k",
+    "level": "full",
+    "pause_switch_file": "~/.jarvis/PAUSE",
+    "require_approval": true
+  },
+  "browser": {
+    "channel": "chrome",
+    "executable_path": "",
+    "profile_dir": "browser-profile",
+    "use_playwright": true
+  },
+  "calibration": {},
+  "execution": {
+    "auto_elevate": false,
+    "remember_recoveries": true
+  },
+  "live_navigation": {
+    "auto_route": false,
+    "enabled": false,
+    "max_steps": 15,
+    "voice": true
+  },
+  "ocr": {
+    "google_api_key": "",
+    "google_api_key_env": "GOOGLE_VISION_API_KEY",
+    "provider": "mistral",
+    "use_cloud": false
+  },
+  "task_runner": {
+    "default_agents": 6,
+    "enabled": true,
+    "max_agents": 10
+  },
+  "telephony": {
+    "account_sid_env": "TWILIO_ACCOUNT_SID",
+    "auth_token_env": "TWILIO_AUTH_TOKEN",
+    "default_to": "",
+    "enabled": false,
+    "from_number_env": "TWILIO_FROM_NUMBER",
+    "inbound_prompt": "You are JARVIS, answering a phone call. Be brief and helpful.",
+    "language": "en-US",
+    "provider": "twilio",
+    "public_base_url": "",
+    "status_callback": "",
+    "voice": "alice",
+    "webhook_host": "127.0.0.1",
+    "webhook_port": 8765
+  },
+  "web_search": {
+    "serpapi_key": ""
+  },
+  "whatsapp": {
+    "auto_support_mode": false,
+    "mode": "web",
+    "preferred_for_calls": true,
+    "search_number_first": true,
+    "web_url": "https://web.whatsapp.com"
+  },
+  "phase4": {
+    "autonomy": {
+      "enabled": false,
+      "require_approval": true
+    },
+    "enabled": true,
+    "memory_db": "jarvis_phase4.db"
+  },
+  "phase5": {
+    "enabled": true
+  }
+}
