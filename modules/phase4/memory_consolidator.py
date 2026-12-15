@@ -240,7 +240,7 @@ class MemoryConsolidator:
             self.db_path = str(self.db_path)
         self.lock = threading.RLock()
         self._in_batch = False
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         try:
             self._conn.executescript(SCHEMA_SQL)
