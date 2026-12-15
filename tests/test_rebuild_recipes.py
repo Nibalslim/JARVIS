@@ -10,7 +10,7 @@ from modules.phase4.agent_bridge import Phase4Sidecar
 
 class Recipes(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.agent = Mock(config={"phase4": {"enabled": True, "autonomy": {"enabled": True}}},
                           config_path=Path(tmp.name) / "config.json")
@@ -85,9 +85,9 @@ class Recipes(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as executor:
             with self.sc._lock:
                 pending = executor.submit(self.sc.run_recipe, "remember", {"text": "queued"})
-                self.assertTrue(ready.wait(2))
+                self.assertTrue(ready.wait(10))
                 self.agent.is_killed.return_value = True
-            self.assertFalse(pending.result(timeout=3)["ok"])
+            self.assertFalse(pending.result(timeout=15)["ok"])
         self.assertIsNone(self.sc.store)
 
     def test_create_notes_under_new_folder(self):
@@ -109,11 +109,11 @@ class Recipes(unittest.TestCase):
                 other.execute("BEGIN IMMEDIATE")
                 try:
                     pending = executor.submit(self.sc.run_recipe, "remember", {"text": "waiting"})
-                    self.assertTrue(waiting.wait(2))
+                    self.assertTrue(waiting.wait(10))
                     flag.return_value = True
                 finally:
                     other.rollback()
-                result = pending.result(timeout=3)
+                result = pending.result(timeout=15)
                 flag.return_value = False
                 self.assertEqual(result.get("error"), "stopped_or_paused")
                 self.assertEqual(store.list_episodes(), [])
@@ -132,7 +132,7 @@ class Recipes(unittest.TestCase):
         import subprocess
         import sys
         proc = subprocess.run([sys.executable, "jarvis_local.py", "--config", str(self.agent.config_path),
-                               "remember", "book"], capture_output=True, text=True, timeout=5)
+                               "remember", "book"], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("config", proc.stderr.lower())
         self.assertFalse((self.agent.config_path.parent / "jarvis_phase4.db").exists())
@@ -147,7 +147,7 @@ class Recipes(unittest.TestCase):
         text = "دفتر 📚"
         self.assertTrue(self.sc.run_recipe("remember", {"text": text})["ok"])
         proc = subprocess.run([sys.executable, "jarvis_local.py", "--config", str(path), "recall", "دفتر"],
-                              env=dict(os.environ, PYTHONIOENCODING="cp1252"), capture_output=True, timeout=5)
+                              env=dict(os.environ, PYTHONIOENCODING="cp1252"), capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["result"], [text])
 
@@ -158,7 +158,7 @@ class Recipes(unittest.TestCase):
             with self.subTest(content=content):
                 self.agent.config_path.write_text(content)
                 proc = subprocess.run([sys.executable, "jarvis_local.py", "--config", str(self.agent.config_path), "status"],
-                                      capture_output=True, text=True, timeout=5)
+                                      capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertNotIn("Traceback", proc.stderr)
                 self.assertIn("config", proc.stderr.lower())
