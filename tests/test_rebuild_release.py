@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Release(unittest.TestCase):
     def setUp(self):
-        folder = TemporaryDirectory(prefix="Jarvis test ")
+        folder = TemporaryDirectory(prefix="Jarvis test ", ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.config = self.root / "config.json"
@@ -146,7 +146,7 @@ class AgentControls(unittest.TestCase):
             cls.module = jarvis
 
     def setUp(self):
-        temp = TemporaryDirectory()
+        temp = TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "config.json"
         self.path.write_text("{}")
