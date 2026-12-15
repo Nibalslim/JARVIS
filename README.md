@@ -49,4 +49,4 @@ Keep `.github/workflows/build-exe.yml`, `.gitignore` and `.env.example` at the r
 
 ## Credits and license
 
-This project includes modules reconstructed and tested with AI assistance. The author reserves all rights. No open-source license has been selected.
+The author reserves all rights. No open-source license has been selected.
