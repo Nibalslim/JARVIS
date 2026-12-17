@@ -393,6 +393,7 @@ class JARVISUI:
             self.send_button,
             self.attach_button,
             self.voice_button,
+            self.stop_button,
             self.memory_button,
             self.force_search_check,
             self.speech_check,

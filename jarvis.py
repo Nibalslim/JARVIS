@@ -195,6 +195,14 @@ def _safe_int(value, default: int = 0) -> int:
         return default
 
 
+def _quote_windows_arg(value: str) -> str:
+    """Quote one argument so Windows command-line parsing recovers it verbatim."""
+    text = str(value or "")
+    text = re.sub(r'(\\*)"', r'\1\1\\"', text)
+    text = re.sub(r'(\\+)\Z', r'\1\1', text)
+    return f'"{text}"'
+
+
 class JarvisAgent:
     """JARVIS AI Agent with FAST Cloud OCR."""
     
@@ -4242,6 +4250,13 @@ Rules:
         return None
 
     def handle_voice_input(self, timeout: int = 8) -> Dict[str, Any]:
+        # A previous Stop click leaves the in-memory cancel flag set; clear it
+        # here like process_input does so the recognizer is not killed on
+        # start. The persistent kill switch is still checked by _should_stop().
+        try:
+            self._cancel_event.clear()
+        except Exception:
+            pass
         heard = self._listen_once(timeout=timeout)
         if not heard.get("success"):
             return {
@@ -5628,12 +5643,22 @@ if ($result -and $result.Text) {{
         stdout_path = ""
         stderr_path = ""
         return_code = -1
+
+        def _remove_captures():
+            for capture_path in (stdout_path, stderr_path):
+                try:
+                    if capture_path and os.path.exists(capture_path):
+                        os.remove(capture_path)
+                except Exception:
+                    pass
+
         try:
             stdout_fd, stdout_path = tempfile.mkstemp(prefix="jarvis-shell-", suffix=".out")
             stderr_fd, stderr_path = tempfile.mkstemp(prefix="jarvis-shell-", suffix=".err")
             os.close(stdout_fd)
             os.close(stderr_fd)
 
+            aborted = None
             with open(stdout_path, "wb") as stdout_handle, open(stderr_path, "wb") as stderr_handle:
                 proc = subprocess.Popen(
                     shell_cmd,
@@ -5644,22 +5669,29 @@ if ($result -and $result.Text) {{
                 start = time.time()
                 while proc.poll() is None:
                     if self._should_stop():
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=2)
-                        except Exception:
-                            proc.kill()
-                        return {"success": False, "error": "Cancelled"}
+                        aborted = {"success": False, "error": "Cancelled"}
+                        break
                     if time.time() - start > timeout:
-                        proc.terminate()
+                        aborted = {"success": False, "error": f"Timed out after {timeout}s"}
+                        break
+                    time.sleep(0.1)
+                if aborted is not None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        proc.kill()
                         try:
                             proc.wait(timeout=2)
                         except Exception:
-                            proc.kill()
-                        return {"success": False, "error": f"Timed out after {timeout}s"}
-                    time.sleep(0.1)
-                return_code = proc.returncode
+                            pass
+                else:
+                    return_code = proc.returncode
+            if aborted is not None:
+                _remove_captures()
+                return aborted
         except Exception as e:
+            _remove_captures()
             return {"success": False, "error": str(e)}
 
         def _read_capture(path: str, limit: int) -> str:
@@ -5680,12 +5712,7 @@ if ($result -and $result.Text) {{
 
         stdout = _read_capture(stdout_path, 24000)
         stderr = _read_capture(stderr_path, 16000)
-        for capture_path in (stdout_path, stderr_path):
-            try:
-                if capture_path and os.path.exists(capture_path):
-                    os.remove(capture_path)
-            except Exception:
-                pass
+        _remove_captures()
 
         result: Dict[str, Any] = {
             "success": return_code == 0,
@@ -5777,9 +5804,10 @@ if ($result -and $result.Text) {{
 
     def _open_local_file(self, path: str) -> Dict[str, Any]:
         """Open a local file with the default Windows handler."""
-        target = os.path.abspath(os.path.expandvars(path or ""))
-        if not target:
+        raw = (path or "").strip().strip('"')
+        if not raw:
             return {"success": False, "error": "Missing file path"}
+        target = self._resolve_path(raw)
         if not os.path.exists(target):
             return {"success": False, "error": f"File not found: {target}"}
         try:
@@ -5864,8 +5892,6 @@ if ($result -and $result.Text) {{
                 if os.path.isdir(target):
                     return {"success": True, "message": f"Directory exists: {target}", "path": target}
                 clean_text = text or ""
-                if clean_text.endswith('"') and not clean_text.startswith('"'):
-                    clean_text = clean_text[:-1]
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "w", encoding=encoding) as fh:
                     fh.write(clean_text)
@@ -5936,18 +5962,15 @@ if ($result -and $result.Text) {{
             self._extract_archive_safely(archive_path, dest_dir)
         except tarfile.FilterError:
             return {"success": False, "error": "Archive contains entries that would be written outside the destination folder."}
-        except Exception:
+        except Exception as exc:
             ext = os.path.splitext(archive_path)[1].lower()
+            # zipfile already extracts zip archives safely; a failure here is a
+            # real error (corrupt or encrypted zip), so never fall back to an
+            # unsandboxed PowerShell extraction with interpolated paths.
+            if ext == ".zip":
+                return {"success": False, "error": f"Could not extract archive: {exc}"}
             try:
-                if ext == ".zip":
-                    subprocess.run(
-                        ["powershell", "-NoProfile", "-Command", f"Expand-Archive -LiteralPath '{archive_path}' -DestinationPath '{dest_dir}' -Force"],
-                        check=True,
-                        capture_output=True,
-                        text=True
-                    )
-                else:
-                    subprocess.run(["tar", "-xf", archive_path, "-C", dest_dir], check=True, capture_output=True, text=True)
+                subprocess.run(["tar", "-xf", archive_path, "-C", dest_dir], check=True, capture_output=True, text=True)
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
@@ -9683,16 +9706,19 @@ Rules:
             task_name = f"JarvisTask-{int(time.time())}"
             run_at = when.strftime("%H:%M")
             run_date = when.strftime("%m/%d/%Y")
-            safe_command = command.replace('"', '\\"')
+            config_arg = _quote_windows_arg(self.config_path)
+            command_arg = _quote_windows_arg(command)
             if getattr(sys, "frozen", False):
                 # PyInstaller EXE: re-invoke ourselves headless instead of
                 # pointing Task Scheduler at a _MEIPASS temp path.
-                run_cmd = f"\"{sys.executable}\" --task-runner --command \"{safe_command}\""
+                run_cmd = f"{_quote_windows_arg(sys.executable)} --task-runner --config {config_arg} --command {command_arg}"
             else:
                 runner_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "jarvis_task_runner.py"))
                 if not os.path.exists(runner_path):
                     return False, "Task runner script not found."
-                run_cmd = f"\"{sys.executable}\" \"{runner_path}\" --command \"{safe_command}\""
+                # Task Scheduler starts in System32, so pass the absolute config
+                # path instead of relying on a working directory.
+                run_cmd = f"{_quote_windows_arg(sys.executable)} {_quote_windows_arg(runner_path)} --config {config_arg} --command {command_arg}"
             cmd = [
                 "schtasks",
                 "/Create",

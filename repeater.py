@@ -15,10 +15,25 @@ import json
 
 DEFAULT_NODES = {}
 
+def _config_path():
+    """Prefer repeater_config.json next to this script, then the working directory."""
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repeater_config.json")
+    if os.path.exists(local) or not os.path.exists("repeater_config.json"):
+        return local
+    return "repeater_config.json"
+
+
 def load_nodes():
     try:
-        with open("repeater_config.json", "r") as f:
+        # utf-8-sig accepts a BOM written by Windows editors.
+        with open(_config_path(), "r", encoding="utf-8-sig") as f:
             data = json.load(f)
+    except FileNotFoundError:
+        return DEFAULT_NODES
+    except Exception as exc:
+        print(f"[WARN] Could not read repeater_config.json: {exc}")
+        return DEFAULT_NODES
+    try:
         if not isinstance(data, dict):
             raise ValueError("repeater_config.json must be an object")
         for cfg in data.values():
@@ -35,9 +50,10 @@ def load_nodes():
                     raise ValueError("sensitivity and ceiling must be finite numbers")
             if float(cfg[1]) <= 0 or float(cfg[2]) <= 0:
                 raise ValueError("sensitivity and ceiling must be positive")
-        return data
-    except Exception:
+    except ValueError as exc:
+        print(f"[WARN] Invalid repeater_config.json: {exc}")
         return DEFAULT_NODES
+    return data
 
 NODES = load_nodes()
 
