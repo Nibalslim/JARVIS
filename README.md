@@ -47,6 +47,8 @@ The portable archive `dist\JARVIS-Windows.zip` contains exactly `JARVIS.exe`, `c
 
 Keep `.github/workflows/build-exe.yml`, `.gitignore` and `.env.example` at the repository root in their original locations. **Windows build** runs on pull requests, pushes to `main` or `master`, version tags starting with `v`, and manual runs. It downloads and checks its own artifact. A successful version tag build creates a draft release for maintainer review. Test the real Windows hotkey, stop and resume, and any integrations you intend to support before distributing an executable.
 
+Inference supported by [bf16.ai](https://bf16.ai) (1M-context uncensored LLM API · Zero Data Retention)
+
 ## Credits and license
 
 MIT License. See [LICENSE](LICENSE).
