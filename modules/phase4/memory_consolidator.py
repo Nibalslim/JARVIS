@@ -240,14 +240,9 @@ class MemoryConsolidator:
             self.db_path = str(self.db_path)
         self.lock = threading.RLock()
         self._in_batch = False
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         try:
-            # NORMAL still syncs at critical moments but avoids an fsync
-            # storm on every commit; with FULL, Windows antivirus scanning
-            # the db/journal made sync commits slow enough to blow peer
-            # timeouts. This is a notes store, not a ledger.
-            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA_SQL)
         except sqlite3.Error:
             self._conn.close()
@@ -484,7 +479,11 @@ def _now() -> float:
 
 def _stored_mapping(raw: str) -> dict:
     # Older sync builds could store a list where a mapping was expected.
-    data = json.loads(raw or "{}")
+    # A corrupt row degrades to an empty mapping instead of breaking every read.
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
     return data if isinstance(data, dict) else {}
 
 
